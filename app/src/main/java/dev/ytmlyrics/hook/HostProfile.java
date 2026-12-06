@@ -20,9 +20,12 @@ record HostProfile(String label, String controller, String panel, String header,
     static final HostProfile V945 = new HostProfile("9.45.51", "voy", "vnx", "vpr", "voh", "vpv", "vyi", "vof",
             "afzz", "b", "fqk", "x", "x", "Y", "D", "G", "jgk", "aelx", "jlw", "akya", "aryu",
             "ainz", "aint", "aini", "aimv", "alax", "akda", "alar", "alhl", "albc", "alaw", "alav", "apvy", "aqfd", HostPlaybackProfile.V945);
+    static final HostProfile V947 = new HostProfile("9.47.53", "vlx", "vkx", "vmq", "vlh", "vmu", "vvu", "vlf",
+            "xhm", "b", "fpz", "x", "x", "Y", "D", "G", "jhj", "aemb", "jnf", "akyy", "asau",
+            "aior", "aiol", "aioa", "ainn", "albw", "akdw", "albq", "alil", "alcb", "albv", "albu", "apxo", "aqgv", HostPlaybackProfile.V947);
 
     static HostProfile detect(ClassLoader loader, DiagnosticJournal diagnostics) {
-        for (HostProfile profile : new HostProfile[]{V945, V941}) {
+        for (HostProfile profile : new HostProfile[]{V947, V945, V941}) {
             try {
                 profile.checkShape(loader);
                 if (diagnostics != null) diagnostics.event(DiagnosticJournal.Event.PROFILE_SELECTED, profile.label, null);
