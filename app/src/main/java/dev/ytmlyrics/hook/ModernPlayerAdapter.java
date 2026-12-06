@@ -3,6 +3,7 @@ package dev.ytmlyrics.hook;
 import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
+import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -21,8 +22,7 @@ final class ModernPlayerAdapter {
     private WeakReference<Object> controller = new WeakReference<>(null);
     private HostPanelFactory factory;
     private Class<?> panelClass;
-    private Class<?> endpointClass;
-    private Class<?> transitionClass;
+    private Method showPanel;
     private long pendingLyricsClick;
     private final HostProfile profile;
     private final DiagnosticJournal diagnostics;
@@ -38,7 +38,9 @@ final class ModernPlayerAdapter {
     }
     void install(ClassLoader loader) throws ReflectiveOperationException {
         factory = new HostPanelFactory(loader, profile);
-        panelClass = factory.type(profile.model()); endpointClass = factory.type(profile.endpoint()); transitionClass = factory.type(profile.transition());
+        panelClass = factory.type(profile.model());
+        showPanel = profile.panelOpenMethod(loader);
+        showPanel.setAccessible(true);
         Class<?> controllerClass = factory.type(profile.controller());
         for (Method method : controllerClass.getDeclaredMethods()) {
             if (method.getReturnType() != void.class || method.getParameterCount() == 0
@@ -231,7 +233,7 @@ final class ModernPlayerAdapter {
         Class<?> renderer = factory.type(profile.renderer());
         Class<?> extension = factory.type(profile.extension());
         Class<?> byteString = factory.type(profile.bytes());
-        Field bar = presenter.getDeclaredField("a");
+        Field bar = presenter.getDeclaredField(profile.presenterContainer());
         bar.setAccessible(true);
         Object elements = factory.type(profile.elements()).getField("a").get(null);
         Method read = renderer.getMethod("b", extension);
@@ -239,7 +241,9 @@ final class ModernPlayerAdapter {
         Method wrap = byteString.getMethod("J", byte[].class);
         Method toBuilder = factory.type(profile.proto()).getMethod("toBuilder");
         Method write = factory.type(profile.builder()).getMethod("e", extension, Object.class);
-        api.hook(presenter.getDeclaredMethod("b", renderer, boolean.class)).intercept(chain -> {
+        Method render = presenter.getDeclaredMethod("b", renderer, boolean.class);
+        Method parse = profile.presenterParser() == null ? null : presenter.getDeclaredMethod(profile.presenterParser(), renderer);
+        Hooker reorder = chain -> {
             Object original = chain.getArg(0);
             Object replacement = original;
             try {
@@ -263,8 +267,14 @@ final class ModernPlayerAdapter {
             } catch (ReflectiveOperationException | RuntimeException error) {
                 logger.write("歌词按钮重排失败，保留播放器原始排列", error);
             }
-            return replacement == original ? chain.proceed() : chain.proceed(new Object[]{replacement, chain.getArg(1)});
-        });
+            if (replacement == original) return chain.proceed();
+            Object[] args = chain.getArgs().toArray();
+            args[0] = replacement;
+            return chain.proceed(args);
+        };
+        api.hook(render).intercept(reorder);
+        // The alternate action bar parses the renderer before handing it to layout.
+        if (parse != null) api.hook(parse).intercept(reorder);
     }
     private boolean openCustom(Context current) throws ReflectiveOperationException {
         Object host = controller.get();
@@ -279,8 +289,11 @@ final class ModernPlayerAdapter {
             diagnostic(FALLBACK_NOT_REGISTERED, null, null);
             logger.write("原生歌词面板未注册，保留原生提示", null); return false;
         }
-        Method show = host.getClass().getMethod("e", endpointClass, transitionClass); show.setAccessible(true);
-        Object shown = show.invoke(host, factory.endpoint(), null);
+        Object endpoint = factory.endpoint();
+        // The earlier two-argument entry point delegated with both options disabled.
+        Object shown = profile.panelOpenFlags()
+                ? showPanel.invoke(host, endpoint, null, false, false)
+                : showPanel.invoke(host, endpoint, null);
         if (shown == null) {
             diagnostic(FALLBACK_NOT_SHOWN, null, null);
             logger.write("原生控制器未打开歌词面板，保留原生提示", null); return false;

@@ -12,4 +12,6 @@ record HostPlaybackProfile(String publisher, String metadataBuilderMethod, Strin
             "hko", "I", "akda", "hdw", "j", "c", "hwj", true);
     static final HostPlaybackProfile V947 = new HostPlaybackProfile("acia", "s", "w", "heh", "gxy", "i", "iI",
             "hkt", "A", "akdw", "hdz", "i", "c", "hwx", true);
+    static final HostPlaybackProfile V949 = new HostPlaybackProfile("acmx", "s", "w", "hfo", "ei", "c", "iS",
+            "hlw", "B", "akkk", "hfg", "i", "c", "hyc", true);
 }
