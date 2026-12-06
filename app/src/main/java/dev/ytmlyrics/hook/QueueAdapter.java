@@ -23,7 +23,7 @@ final class QueueAdapter {
         Class<?> publisher=host.type(loader,profile.queuePublisher());
         Class<?> metadata=host.type(loader,profile.queueItemMetadata());
         Method publish=publisher.getDeclaredMethod("j");
-        if (publish.getReturnType()!=void.class || publisher.getDeclaredField("j").getType()!=Context.class
+        if (publish.getReturnType()!=void.class || publisher.getDeclaredField(profile.queueContextField()).getType()!=Context.class
                 || metadata.getMethod("h").getReturnType()!=String.class
                 || metadata.getMethod("g").getReturnType()!=String.class) {
             throw new NoSuchMethodException("Unexpected host queue publisher");
@@ -45,7 +45,7 @@ final class QueueAdapter {
         logger.write(host.label()+" playlist preload hook installed",null);
     }
     private void read(Object publisher,Class<?> metadata,HostPlaybackProfile profile,Method typeReader) throws ReflectiveOperationException {
-        Context context=(Context)HostPanelFactory.get(publisher,"j");
+        Context context=(Context)HostPanelFactory.get(publisher,profile.queueContextField());
         Object owner=HostPanelFactory.call(HostPanelFactory.get(publisher,"c"),profile.providerMethod());
         Object compat=HostPanelFactory.get(owner,profile.sessionField());
         if(compat==null)return;

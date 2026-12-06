@@ -20,7 +20,7 @@ final class PlaybackTypeAdapter {
         Class<?> publisher = host.type(loader, profile.publisher());
         Method typeReader = HostPlaybackType.endpointReader(loader, profile);
         Class<?> builder = host.type(loader, profile.metadataBuilder());
-        Method write = builder.getDeclaredMethod("c", String.class, long.class);
+        Method write = builder.getDeclaredMethod(profile.metadataWriteMethod(), String.class, long.class);
         Method build = publisher.getDeclaredMethod(profile.metadataBuilderMethod());
         if (build.getReturnType() != builder || write.getReturnType() != void.class
                 || !publisher.getDeclaredField(profile.contributorField()).getType().isAssignableFrom(contributor)) {

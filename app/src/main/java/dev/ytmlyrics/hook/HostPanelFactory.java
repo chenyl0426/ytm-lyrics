@@ -11,16 +11,17 @@ final class HostPanelFactory {
     HostPanelFactory(ClassLoader loader, HostProfile profile) { this.loader = loader; this.profile = profile; }
 
     Object model(String title) throws ReflectiveOperationException {
-        // akpi's wire value for WATCH is 1; JADX's enum name is not its obfuscated field name.
+        // WATCH has wire value 1 in the native panel identifier.
         Object identifier = new Proto(profile.identifier(), "a").set("b", 3).set("c", 1).set("d", ID).build();
         Object text = new Proto(profile.text(), "a").set("b", 1).set("d", title).build();
         Object headerContent = new Proto(profile.headerContent(), "a").set("b", 2).set("e", text).build();
         Object header = new Proto(profile.headerModel(), "a").set("b", 138681548).set("c", headerContent).build();
         Object body = new Proto(profile.body(), "a").set("b", 49399797).set("c", type(profile.bodyContent()).getField("a").get(null)).build();
+        HostProfile.PanelFields fields = profile.panelFields();
         return new Proto(profile.model(), "b").set("e", 18).set("f", identifier)
-                .set("g", header).set("h", body).set("m", true).set("D", 95102)
-                .set("A", true).set("B", true)
-                .set("c", 2 | 4 | 128 | 16777216 | 2097152 | 4194304).build();
+                .set("g", header).set("h", body).set("m", true).set(fields.visualElementType(), 95102)
+                .set(fields.retainOnCleanup(), true).set(fields.updateRegisteredPanel(), true)
+                .set("c", (1 << 1) | (1 << 2) | (1 << 7) | fields.presenceBits()).build();
     }
     Object endpoint() throws ReflectiveOperationException {
         Object identifier = new Proto(profile.identifier(), "a").set("b", 3).set("c", 1).set("d", ID).build();
