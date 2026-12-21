@@ -23,6 +23,8 @@ record HostProfile(String label, String controller, String panel, String header,
 
     private static final PanelFields ORIGINAL_PANEL_FIELDS =
             new PanelFields("D", "A", "B", (1 << 24) | (1 << 21) | (1 << 22));
+    private static final PanelFields PANEL_FIELDS_949 =
+            new PanelFields("E", "B", "C", (1 << 25) | (1 << 22) | (1 << 23));
 
     static final HostProfile V941 = new HostProfile("9.41.52", "vlf", "vke", "vly", "vko", "vmc", "vui", "vkm", false,
             "afop", "a", "fsd", "w", "w", "W", "C", "F", "jgp", "aeav", "jma", "a", null, "akmt", "armg",
@@ -39,10 +41,14 @@ record HostProfile(String label, String controller, String panel, String header,
     static final HostProfile V949 = new HostProfile("9.49.51", "vpu", "vot", "vqp", "vpd", "vqt", "vzr", "vpb", true,
             "xsq", "a", "fqv", "w", "x", "Y", "E", "H", "jjc", "aerq", "jpb", "g", "e", "alfp", "ashn",
             "aiuy", "aius", "aiuh", "aitu", "alin", "akkk", "alih", "alpc", "alis", "alim", "alil", "aqei", "aqnp",
-            new PanelFields("E", "B", "C", (1 << 25) | (1 << 22) | (1 << 23)), HostPlaybackProfile.V949);
+            PANEL_FIELDS_949, HostPlaybackProfile.V949);
+    static final HostProfile V950 = new HostProfile("9.50.51", "vqv", "vpr", "vrn", "vqb", "vrr", "wak", "vpz", true,
+            "xtk", "a", "fqe", "w", "x", "Y", "F", "I", "jji", "aeuc", "jpm", "g", "e", "alih", "asku",
+            "aixq", "aixk", "aiwz", "aiwm", "allf", "aknd", "alkz", "alru", "allk", "alle", "alld", "aqhl", "aqqt",
+            PANEL_FIELDS_949, HostPlaybackProfile.V950);
 
     static HostProfile detect(ClassLoader loader, DiagnosticJournal diagnostics) {
-        for (HostProfile profile : new HostProfile[]{V949, V947, V945, V941}) {
+        for (HostProfile profile : new HostProfile[]{V950, V949, V947, V945, V941}) {
             try {
                 profile.checkShape(loader);
                 if (diagnostics != null) diagnostics.event(DiagnosticJournal.Event.PROFILE_SELECTED, profile.label, null);
