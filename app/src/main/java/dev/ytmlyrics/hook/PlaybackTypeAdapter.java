@@ -32,9 +32,9 @@ final class PlaybackTypeAdapter {
             try {
                 Object provider = HostPanelFactory.get(chain.getThisObject(), profile.contributorField());
                 if (!contributor.isInstance(provider)) return result;
-                Object queue = HostPanelFactory.call(HostPanelFactory.get(provider, "c"), profile.providerMethod());
-                Object current = HostPanelFactory.call(queue, "l");
-                write.invoke(result, HostPlaybackType.METADATA_KEY, (long) HostPlaybackType.wireType(current, typeReader));
+                Object queue = HostPanelFactory.call(HostPanelFactory.get(provider, profile.contributorProvider()), profile.providerMethod());
+                Object current = HostPanelFactory.call(queue, profile.current());
+                write.invoke(result, HostPlaybackType.METADATA_KEY, (long) HostPlaybackType.wireType(current, typeReader, profile));
             } catch (ReflectiveOperationException | RuntimeException error) {
                 if (!warned) {
                     warned = true;

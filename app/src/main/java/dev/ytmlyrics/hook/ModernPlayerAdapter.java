@@ -14,12 +14,13 @@ import static dev.ytmlyrics.hook.DiagnosticJournal.Event.*;
 
 /** Uses YTM's own engagement-panel controller, header, dismissal and content container. */
 final class ModernPlayerAdapter {
-    private static final String LOADING = "com.google.android.libraries.youtube.rendering.ui.widget.loadingframe.LoadingFrameLayout";
     private final XposedModule api;
     private final LyricsRuntime runtime;
     private final LyricsRuntime.Logger logger;
     private final WeakHashMap<ViewGroup, Boolean> customPanels = new WeakHashMap<>();
-    private WeakReference<Object> controller = new WeakReference<>(null);
+    private volatile WeakReference<Object> controller = new WeakReference<>(null);
+    private volatile WeakReference<View> waitingAction = new WeakReference<>(null);
+    private volatile LyricsActionBinding<View> actionBinding;
     private HostPanelFactory factory;
     private Class<?> panelClass;
     private Method showPanel;
@@ -42,21 +43,8 @@ final class ModernPlayerAdapter {
         showPanel = profile.panelOpenMethod(loader);
         showPanel.setAccessible(true);
         Class<?> controllerClass = factory.type(profile.controller());
-        for (Method method : controllerClass.getDeclaredMethods()) {
-            if (method.getReturnType() != void.class || method.getParameterCount() == 0
-                    || method.getParameterTypes()[0] != panelClass) continue;
-            api.hook(method).intercept(chain -> {
-                Object result = chain.proceed();
-                controller = new WeakReference<>(chain.getThisObject());
-                if (diagnostics != null && !controllerLogged) {
-                    controllerLogged = true;
-                    diagnostic(CONTROLLER_CAPTURED, null, null);
-                }
-                return result;
-            });
-        }
         Class<?> panel = factory.type(profile.panel());
-        api.hook(panel.getDeclaredMethod("c")).intercept(chain -> {
+        api.hook(panel.getDeclaredMethod(profile.access().content())).intercept(chain -> {
             Object result = chain.proceed();
             try {
                 String id = (String) HostPanelFactory.call(chain.getThisObject(), profile.panelId());
@@ -78,40 +66,102 @@ final class ModernPlayerAdapter {
             }
             return result;
         });
-        optional("原生歌词标题", () -> installHeader(loader));
-        optional("标题背景联动", () -> installHeaderTint(controllerClass));
+        if (profile.header() != null) optional("原生歌词标题", () -> installHeader(loader));
+        if (profile.tint() != null) optional("标题背景联动", () -> installHeaderTint(controllerClass));
         optional("原生加载态", () -> installLoading(loader));
-        optional("无歌词提示替换", this::installSnackbar);
-        optional("歌词按钮激活", this::installButtons);
-        optional("歌词按钮着色", () -> LyricsActionAppearance.install(api,loader,profile,this::isLyricsAction));
-        optional("歌词按钮顺序", this::installLyricsActionOrder);
+        if (profile.protocol() != null && optional("面板控制器", () -> installController(controllerClass))) {
+            if (profile.snackbar() != null) optional("无歌词提示替换", this::installSnackbar);
+            optional("歌词按钮激活", this::installButtons);
+            if (profile.textDrawable() != null)
+                optional("歌词按钮着色", () -> LyricsActionAppearance.install(api,loader,profile,this::isLyricsAction));
+            if (profile.actionBar() != null) optional("歌词按钮顺序", this::installLyricsActionOrder);
+        }
         logger.write(profile.label() + " modern player hooks installed", null);
     }
 
+    boolean hasController() { return controller.get() != null; }
+
+    /** Only inspect the existing player action bar, never walk or modify unrelated windows. */
+    boolean pendingAction(View bar) {
+        LyricsActionBinding<View> binding = actionBinding;
+        if (binding == null || !bar.isShown()) return false;
+        if (isLyricsAction(bar)) {
+            if (!hasController()) {
+                // An enabled native action will open its own panel and supply the controller.
+                // Only a disabled action actually needs the fallback registration.
+                if (!binding.needsController(bar)) return false;
+                waitingAction = new WeakReference<>(bar);
+                if (!hasController()) return true;
+            }
+            binding.bindExisting(bar);
+            return false;
+        }
+        if (bar instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (pendingAction(group.getChildAt(i))) return true;
+            }
+        }
+        return false;
+    }
+
+    private void installController(Class<?> type) {
+        // If discovery finished after initial registration, subsequent native panel opens
+        // can still supply the controller without restarting the app.
+        Hooker capture = chain -> {
+            controller = new WeakReference<>(chain.getThisObject());
+            var waiting = waitingAction;
+            View button = waiting.get();
+            if (button != null) {
+                waiting.clear();
+                try {
+                    button.post(() -> {
+                        try {
+                            if (button.isAttachedToWindow() && hasController()) actionBinding.bindExisting(button);
+                        } catch (RuntimeException | LinkageError error) { diagnostic(FEATURE_FAILED, "late_action", error); }
+                    });
+                } catch (RuntimeException error) { diagnostic(FEATURE_FAILED, "late_action", error); }
+            }
+            if (diagnostics != null && !controllerLogged) {
+                controllerLogged = true;
+                diagnostic(CONTROLLER_CAPTURED, null, null);
+            }
+            return chain.proceed();
+        };
+        for (Method method : type.getDeclaredMethods()) {
+            if (java.lang.reflect.Modifier.isStatic(method.getModifiers())) continue;
+            if (method.equals(showPanel) || method.getName().equals(profile.access().find()) && method.getParameterCount() == 1
+                    && method.getParameterTypes()[0] == String.class
+                    || method.getReturnType() == void.class && method.getParameterCount() > 0
+                    && method.getParameterTypes()[0] == panelClass) api.hook(method).intercept(capture);
+        }
+    }
+
     private interface Install { void run() throws ReflectiveOperationException; }
-    private void optional(String feature, Install install) {
-        try { install.run(); diagnostic(FEATURE_INSTALLED, feature, null); }
+    private boolean optional(String feature, Install install) {
+        try { install.run(); diagnostic(FEATURE_INSTALLED, feature, null); return true; }
         catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             diagnostic(FEATURE_FAILED, feature, error);
             logger.write(feature + "不可用，保留其他歌词功能", error);
+            return false;
         }
     }
 
     private void installHeader(ClassLoader loader) throws ReflectiveOperationException {
         profile.checkHeader(loader);
-        Class<?> header=factory.type(profile.header());
-        api.hook(header.getDeclaredMethod("c",Context.class)).intercept(chain->{
+        HostProfile.Header spec = profile.header();
+        Class<?> header=factory.type(spec.type());
+        api.hook(header.getDeclaredMethod(spec.create(),Context.class)).intercept(chain->{
             try {
-                Object previous=HostPanelFactory.get(chain.getThisObject(),"F");
+                Object previous=HostPanelFactory.get(chain.getThisObject(),spec.root());
                 if(previous instanceof View view)runtime.unbindLyricsHeader(view);
             } catch (ReflectiveOperationException | RuntimeException error) {
                 logger.write("无法恢复原生歌词标题",error);
             }
             Object result=chain.proceed();
             try {
-                String id=(String)HostPanelFactory.get(chain.getThisObject(),"O");
+                String id=(String)HostPanelFactory.get(chain.getThisObject(),spec.id());
                 if(LyricsAction.panel(id) && result instanceof View view) {
-                    Object title=HostPanelFactory.get(chain.getThisObject(),"J");
+                    Object title=HostPanelFactory.get(chain.getThisObject(),spec.title());
                     if(!runtime.bindLyricsHeader(view,title instanceof android.widget.TextView text?text:null,
                             title(view.getContext())))logger.write("原生标题槽未匹配，使用正文内快捷行",null);
                 }
@@ -128,8 +178,9 @@ final class ModernPlayerAdapter {
                 .intercept(chain->{Object result=chain.proceed();runtime.tintHeaders();return result;});
         api.hook(controllerClass.getDeclaredMethod(profile.style(),factory.type(profile.holder())))
                 .intercept(chain->{Object result=chain.proceed();runtime.tintHeaders();return result;});
-        api.hook(factory.type(profile.layout()).getDeclaredMethod("g",Context.class,boolean.class,boolean.class,boolean.class,
-                boolean.class,View.class,View.class,factory.type(profile.flags()),boolean.class)).intercept(chain->{
+        HostProfile.Tint tint = profile.tint();
+        api.hook(factory.type(tint.layout()).getDeclaredMethod(tint.update(),Context.class,boolean.class,boolean.class,boolean.class,
+                boolean.class,View.class,View.class,factory.type(tint.flags()),boolean.class)).intercept(chain->{
             boolean first=chain.getArg(5) instanceof View view && runtime.restoreHeaderBackground(view);
             boolean second=chain.getArg(6) instanceof View view && runtime.restoreHeaderBackground(view);
             try { return chain.proceed(); }
@@ -138,6 +189,7 @@ final class ModernPlayerAdapter {
     }
 
     private void installButtons() throws ReflectiveOperationException {
+        Class<?> action=factory.type("com.facebook.litho.ComponentHost");
         // Server-rendered Chinese labels can coexist with English local resources. Track the
         // actual lyric action instead of assuming its feedback uses the local resource language.
         api.hook(View.class.getDeclaredMethod("performClick")).intercept(chain -> {
@@ -165,7 +217,6 @@ final class ModernPlayerAdapter {
             @Override public float alpha(View view){return view.getAlpha();}
             @Override public void apply(View view,boolean enabled,boolean clickable,float alpha){view.setEnabled(enabled);view.setClickable(clickable);view.setAlpha(alpha);}
         });
-        Class<?> action=factory.type("com.facebook.litho.ComponentHost");
         api.hook(action.getMethod("setContentDescription",CharSequence.class)).intercept(chain->{
             View view=(View)chain.getThisObject();binding.beforeLabel(view);
             Object result=chain.proceed();binding.afterLabel(view);
@@ -183,11 +234,12 @@ final class ModernPlayerAdapter {
                 return value.equals(original) ? chain.proceed():chain.proceed(new Object[]{value});
             });
         }
+        actionBinding = binding;
     }
 
     private void installLoading(ClassLoader loader) throws ReflectiveOperationException {
-        Class<?> loading = Class.forName(LOADING, false, loader);
-        Method contentState = loading.getDeclaredMethod("g", int.class);
+        Class<?> loading = Class.forName(HostDiscovery.name(DexIndex.LOADING), false, loader);
+        Method contentState = loading.getDeclaredMethod(profile.access().loadingState(), int.class);
         contentState.setAccessible(true);
         api.hook(contentState).intercept(chain -> {
             Object result = chain.proceed();
@@ -205,10 +257,11 @@ final class ModernPlayerAdapter {
     private void installSnackbar() throws ReflectiveOperationException {
         // Exact native snackbar sink for the no-lyrics action; other notifications and native
         // lyric endpoints are unchanged. Only a successful native-panel open replaces the feedback.
-        api.hook(factory.type(profile.snackbar()).getDeclaredMethod("d", factory.type(profile.notification()))).intercept(chain -> {
+        HostProfile.Snackbar snack = profile.snackbar();
+        api.hook(factory.type(snack.type()).getDeclaredMethod(snack.show(), factory.type(snack.notification()))).intercept(chain -> {
             try {
-                Context current = (Context) HostPanelFactory.get(chain.getThisObject(), "a");
-                CharSequence text = (CharSequence) HostPanelFactory.call(chain.getArg(0), "e");
+                Context current = (Context) HostPanelFactory.get(chain.getThisObject(), snack.context());
+                CharSequence text = (CharSequence) HostPanelFactory.call(chain.getArg(0), snack.text());
                 if (text != null && current.getPackageName().equals("com.google.android.apps.youtube.music")) {
                     String expected = HostResources.text(current, "lyrics_not_available_at_this_time");
                     boolean fromLyricsAction = pendingLyricsClick > 0 && android.os.SystemClock.uptimeMillis() - pendingLyricsClick < 1500;
@@ -229,20 +282,22 @@ final class ModernPlayerAdapter {
     private void installLyricsActionOrder() throws ReflectiveOperationException {
         // The presenter renders both client-generated and server-provided player action bars.
         // Only replace the Elements bytes of this bar; do not reorder mounted RecyclerView children.
-        Class<?> presenter = factory.type(profile.presenter());
-        Class<?> renderer = factory.type(profile.renderer());
-        Class<?> extension = factory.type(profile.extension());
-        Class<?> byteString = factory.type(profile.bytes());
-        Field bar = presenter.getDeclaredField(profile.presenterContainer());
+        HostProfile.ActionBar action = profile.actionBar();
+        HostProfile.Protocol wire = profile.protocol();
+        Class<?> presenter = factory.type(action.presenter());
+        Class<?> renderer = factory.type(action.renderer());
+        Class<?> extension = factory.type(wire.extension());
+        Class<?> byteString = factory.type(action.bytes());
+        Field bar = presenter.getDeclaredField(action.container());
         bar.setAccessible(true);
-        Object elements = factory.type(profile.elements()).getField("a").get(null);
-        Method read = renderer.getMethod("b", extension);
-        Method bytes = byteString.getMethod("G");
-        Method wrap = byteString.getMethod("J", byte[].class);
-        Method toBuilder = factory.type(profile.proto()).getMethod("toBuilder");
-        Method write = factory.type(profile.builder()).getMethod("e", extension, Object.class);
-        Method render = presenter.getDeclaredMethod("b", renderer, boolean.class);
-        Method parse = profile.presenterParser() == null ? null : presenter.getDeclaredMethod(profile.presenterParser(), renderer);
+        Object elements = factory.type(action.elements()).getField(action.elementsField()).get(null);
+        Method read = renderer.getMethod(action.read(), extension);
+        Method bytes = byteString.getMethod(action.unwrap());
+        Method wrap = byteString.getMethod(action.wrap(), byte[].class);
+        Method toBuilder = factory.type(wire.base()).getMethod("toBuilder");
+        Method write = factory.type(wire.builder()).getMethod(wire.write(), extension, Object.class);
+        Method render = presenter.getDeclaredMethod(action.render(), renderer, boolean.class);
+        Method parse = action.parser() == null ? null : presenter.getDeclaredMethod(action.parser(), renderer);
         Hooker reorder = chain -> {
             Object original = chain.getArg(0);
             Object replacement = original;
@@ -278,8 +333,8 @@ final class ModernPlayerAdapter {
     }
     private boolean openCustom(Context current) throws ReflectiveOperationException {
         Object host = controller.get();
-        if (host == null) { diagnostic(FALLBACK_NO_CONTROLLER,null,null); return false; }
-        Method find = host.getClass().getMethod("c", String.class); find.setAccessible(true);
+        if (host == null || profile.protocol() == null) { diagnostic(FALLBACK_NO_CONTROLLER,null,null); return false; }
+        Method find = host.getClass().getMethod(profile.access().find(), String.class); find.setAccessible(true);
         if (find.invoke(host, HostPanelFactory.ID) == null) {
             diagnostic(FALLBACK_REGISTER, null, null);
             Method register = host.getClass().getMethod(profile.register(), panelClass); register.setAccessible(true);

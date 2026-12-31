@@ -29,12 +29,11 @@ final class HostPlaybackType {
     }
 
     /** Reads the item's selected endpoint, including hxq's current audio/video counterpart. */
-    static int wireType(Object item, Method endpointReader) throws ReflectiveOperationException {
+    static int wireType(Object item, Method endpointReader, HostPlaybackProfile profile) throws ReflectiveOperationException {
         if (item == null || endpointReader == null) return 0;
-        // The selected descriptor's b field is the endpoint, including audio/video counterparts.
-        Object descriptor = HostPanelFactory.call(item, "n");
+        Object descriptor = HostPanelFactory.call(item, profile.descriptor());
         if (descriptor == null) return 0;
-        Object endpoint = HostPanelFactory.get(descriptor, "b");
+        Object endpoint = HostPanelFactory.get(descriptor, profile.descriptorEndpoint());
         if (endpoint == null) return 0;
         Object type = endpointReader.invoke(null, endpoint);
         return type == null ? 0 : ((Number) HostPanelFactory.call(type, "getNumber")).intValue();

@@ -39,4 +39,36 @@ public class LyricsActionBindingTest {
         assertTrue(n.enabled);assertFalse(n.clickable);assertEquals(.6f,n.alpha,0);
         h.apply(n,false,true,.5f);assertFalse(n.enabled);assertTrue(n.clickable);assertEquals(.5f,n.alpha,0);
     }
+    @Test public void lateInstallationRepairsOnlyTheMatchingActionAndPreservesItsOriginalState(){
+        var h=new Harness();var n=new Node();
+        h.binding.bindExisting(n);
+        assertFalse(n.enabled);
+        n.lyric=true;
+        h.binding.bindExisting(n);
+        h.binding.bindExisting(n);
+        assertTrue(n.enabled);assertTrue(n.clickable);
+        h.label(n,false);
+        assertFalse(n.enabled);assertFalse(n.clickable);assertEquals(.3f,n.alpha,0);
+    }
+    @Test public void activeNativeButtonsDoNotNeedARefreshToCaptureTheController(){
+        var h=new Harness();var n=new Node();
+        assertFalse(h.binding.needsController(n));
+        n.lyric=true;n.enabled=true;n.clickable=true;
+        assertFalse(h.binding.needsController(n));
+        n.clickable=false;
+        assertTrue(h.binding.needsController(n));
+        h.binding.bindExisting(n);
+        assertTrue(n.clickable);
+        assertTrue(h.binding.needsController(n));
+        h.apply(n,true,true,.6f);
+        assertFalse(h.binding.needsController(n));
+    }
+    @Test public void aSingleInterceptedPropertyDoesNotPreventRepairOfOtherProperties(){
+        var h=new Harness();var n=new Node();n.lyric=true;
+        n.enabled=(Boolean)h.binding.requested(n,"setEnabled",false);
+        h.binding.bindExisting(n);
+        assertTrue(n.enabled);assertTrue(n.clickable);assertEquals(1f,n.alpha,0);
+        h.label(n,false);
+        assertFalse(n.enabled);assertFalse(n.clickable);assertEquals(.3f,n.alpha,0);
+    }
 }

@@ -28,6 +28,18 @@ final class LyricsActionBinding<T> {
         if(!port.matches(view))return;
         states.put(view,snapshot(view));apply(view,true,true,1f);
     }
+    void bindExisting(T view) {
+        if (!port.matches(view)) return;
+        states.computeIfAbsent(view, this::snapshot);
+        if (!port.enabled(view) || !port.clickable(view) || port.alpha(view) != 1f)
+            apply(view, true, true, 1f);
+    }
+    boolean needsController(T view) {
+        if (!port.matches(view)) return false;
+        // Prefer the native values, even when a property hook has already forced the button on.
+        State state = states.get(view);
+        return state == null ? !port.enabled(view) || !port.clickable(view) : !state.enabled || !state.clickable;
+    }
     Object requested(T view,String property,Object value) {
         if(writing || !port.matches(view))return value;
         State state=states.computeIfAbsent(view,this::snapshot);

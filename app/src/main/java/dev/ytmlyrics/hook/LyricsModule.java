@@ -10,9 +10,11 @@ import android.view.View;
 import android.view.ViewGroup;
 import dev.ytmlyrics.BuildConfig;
 import io.github.libxposed.api.XposedModule;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static dev.ytmlyrics.hook.DiagnosticJournal.Event.*;
 
@@ -20,7 +22,11 @@ public final class LyricsModule extends XposedModule {
     private static final String TARGET = "com.google.android.apps.youtube.music";
     private static final String TABS = "com.google.android.apps.youtube.music.ui.tabs.TabbedView";
     private static final String LOADING = "com.google.android.apps.youtube.music.ui.components.loading.LoadingFrameLayout";
-    private LyricsRuntime runtime;
+    private volatile LyricsRuntime runtime;
+    private final AtomicBoolean started = new AtomicBoolean();
+    private final PlaybackGuard<MediaSession> states = new PlaybackGuard<>();
+    private WeakReference<MediaSession> latest = new WeakReference<>(null);
+    private long metadataGeneration, playbackGeneration;
     private boolean installed;
     private String processName;
     private boolean missingTabLogged;
@@ -33,73 +39,142 @@ public final class LyricsModule extends XposedModule {
     @Override public void onPackageReady(PackageReadyParam param) {
         if (!TARGET.equals(param.getPackageName()) || !TARGET.equals(processName) || installed) return;
         installed = true;
-        if (BuildConfig.DEBUG) startDiagnostics();
-        ClassLoader loader = param.getClassLoader();
-        HostProfile profile = HostProfile.detect(loader, diagnostics);
-        if (profile == null) {
-            diagnostic(PROFILE_UNKNOWN, null, null);
-            report("未识别宿主播放器接口，保留 YouTube Music 原样", null); return;
-        }
-        runtime = new LyricsRuntime(this::report, getModuleApplicationInfo().sourceDir, diagnostics);
-        try {
-            hook(MediaSession.class.getDeclaredMethod("setMetadata", MediaMetadata.class)).intercept(chain -> {
-                Object result = chain.proceed();
-                runtime.metadata((MediaSession) chain.getThisObject(), (MediaMetadata) chain.getArg(0));
-                return result;
-            });
-            hook(MediaSession.class.getDeclaredMethod("setPlaybackState", PlaybackState.class)).intercept(chain -> {
-                Object result = chain.proceed();
-                runtime.playback((MediaSession) chain.getThisObject(), (PlaybackState) chain.getArg(0));
-                return result;
-            });
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            diagnostic(MEDIA_HOOKS_FAILED, null, error);
-            report("媒体会话 Hook 初始化失败", error); return;
-        }
-        installPart("modern lyrics", () -> new ModernPlayerAdapter(this, runtime, this::report, profile, diagnostics).install(loader));
-        installPart("legacy lyrics", () -> installTabs(loader, profile));
-        installPart("playback type", () -> new PlaybackTypeAdapter(this,this::report).install(loader, profile));
-        installPart("playlist preload", () -> new QueueAdapter(this,runtime,this::report).install(loader, profile));
-    }
-    private void startDiagnostics() {
-        diagnostics = DevDiagnostics.create(this);
+        if (BuildConfig.DEBUG) diagnostics = DevDiagnostics.create(this);
         diagnostic(PACKAGE_READY, "module=" + BuildConfig.VERSION_NAME + " xposedApi=" + getApiVersion(), null);
+        ClassLoader loader = param.getClassLoader();
+        if (!installMediaHooks()) return;
         try {
-            // onPackageReady precedes Application creation. Keep the probe results buffered
-            // until the host has a context, even when there is no recognized player profile.
+            // This bootstrap is required in both Release and Debug. onPackageReady runs before
+            // there is a Context, and we must register lifecycle callbacks before the first window.
             hook(Instrumentation.class.getMethod("callApplicationOnCreate", Application.class)).intercept(chain -> {
                 try {
-                    if (chain.getArg(0) instanceof Application app && TARGET.equals(app.getPackageName())) {
-                        diagnostics.start(new DevDiagnostics(app));
-                        var version = app.getPackageManager().getPackageInfo(TARGET, 0);
-                        diagnostic(HOST_CONTEXT, "versionCode=" + version.getLongVersionCode()
-                                + " sdk=" + android.os.Build.VERSION.SDK_INT, null);
-                    }
-                } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException error) {
-                    report("无法建立开发版诊断日志", error);
+                    if (chain.getArg(0) instanceof Application app && TARGET.equals(app.getPackageName())
+                            && started.compareAndSet(false, true)) start(app, loader);
+                } catch (RuntimeException | LinkageError error) {
+                    diagnostic(ADAPT_FAILED, "startup", error);
+                    report("无法启动歌词适配，保留原生播放器", null);
                 }
                 return chain.proceed();
             });
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            report("无法安装开发版诊断入口", error);
+            report("无法监听宿主启动，尝试原有接口探测", error);
+            HostProfile known = HostProfile.detect(loader, diagnostics);
+            if (known != null) install(loader, known);
         }
     }
+
+    private void start(Application app, ClassLoader loader) {
+        if (diagnostics != null) {
+            try { diagnostics.start(new DevDiagnostics(app)); }
+            catch (RuntimeException error) { report("无法建立开发版诊断日志", error); }
+        }
+        try {
+            var info = app.getPackageManager().getPackageInfo(TARGET, 0);
+            diagnostic(HOST_CONTEXT, "versionCode=" + info.getLongVersionCode()
+                    + " sdk=" + android.os.Build.VERSION.SDK_INT, null);
+            HostProfile known = HostProfile.detect(loader, diagnostics, info.versionName == null ? "" : info.versionName,
+                    info.getLongVersionCode());
+            if (known != null) { install(loader, known); return; }
+        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+            diagnostic(ADAPT_FAILED, "package", error);
+        }
+        new HostStartup(app, getModuleApplicationInfo().sourceDir, loader, this::adaptationEvent,
+                profile -> install(loader, profile), states::idle).start();
+    }
+
+    private void adaptationEvent(DiagnosticJournal.Event event, String detail, Throwable error) {
+        diagnostic(event, detail, error);
+        if (event != ADAPT_STAGE) report(event.name() + (detail == null ? "" : " " + detail)
+                + (error == null ? "" : " " + error.getClass().getSimpleName()), null);
+    }
+
+    private boolean installMediaHooks() {
+        try {
+            hook(MediaSession.class.getDeclaredMethod("setMetadata", MediaMetadata.class)).intercept(chain -> {
+                Object result = chain.proceed();
+                MediaSession session = (MediaSession) chain.getThisObject();
+                synchronized (states) {
+                    states.metadata(session);
+                    metadataGeneration++;
+                    if (runtime == null) latest = new WeakReference<>(session);
+                    else runtime.metadata(session, (MediaMetadata) chain.getArg(0));
+                }
+                return result;
+            });
+            hook(MediaSession.class.getDeclaredMethod("setPlaybackState", PlaybackState.class)).intercept(chain -> {
+                Object result = chain.proceed();
+                MediaSession session = (MediaSession) chain.getThisObject();
+                PlaybackState state = (PlaybackState) chain.getArg(0);
+                synchronized (states) {
+                    states.state(session, state == null ? -1 : state.getState());
+                    playbackGeneration++;
+                    if (runtime == null) latest = new WeakReference<>(session);
+                    else runtime.playback(session, state);
+                }
+                return result;
+            });
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            diagnostic(MEDIA_HOOKS_FAILED, null, error);
+            report("媒体会话 Hook 初始化失败", error);
+            return false;
+        }
+    }
+
+    private ModernPlayerAdapter install(ClassLoader loader, HostProfile profile) {
+        MediaSession session;
+        long metadataAtStart, playbackAtStart;
+        LyricsRuntime active = new LyricsRuntime(this::report, getModuleApplicationInfo().sourceDir, diagnostics);
+        synchronized (states) {
+            if (runtime != null) return null;
+            runtime = active;
+            session = latest.get();
+            latest.clear();
+            metadataAtStart = metadataGeneration;
+            playbackAtStart = playbackGeneration;
+        }
+        // Never hold the media callback lock across Binder calls. A song change during
+        // discovery must win over the snapshot we are about to replay.
+        if (session != null) {
+            try {
+                var controller = session.getController();
+                var metadata = controller.getMetadata();
+                var playback = controller.getPlaybackState();
+                synchronized (states) {
+                    if (metadataAtStart == metadataGeneration) {
+                        active.metadata(session, metadata);
+                        if (playbackAtStart == playbackGeneration) active.playback(session, playback);
+                    }
+                }
+            } catch (RuntimeException error) { diagnostic(FEATURE_FAILED, "current_session", error); }
+        }
+        var modern = new ModernPlayerAdapter(this, runtime, this::report, profile, diagnostics);
+        boolean modernInstalled = installPart("modern lyrics", () -> modern.install(loader));
+        if (profile.tabs() != null) installPart("legacy lyrics", () -> installTabs(loader, profile));
+        HostPlaybackProfile playback = profile.playback();
+        if (playback != null && playback.reader() != null)
+            installPart("playback type", () -> new PlaybackTypeAdapter(this,this::report).install(loader, profile));
+        if (playback != null && playback.queue() != null)
+            installPart("playlist preload", () -> new QueueAdapter(this,runtime,this::report).install(loader, profile));
+        return modernInstalled ? modern : null;
+    }
+
     private void diagnostic(DiagnosticJournal.Event event, String detail, Throwable error) {
         if (diagnostics != null) diagnostics.event(event, detail, error);
     }
     private interface Install { void run() throws ReflectiveOperationException; }
-    private void installPart(String name, Install install) {
-        try { install.run(); diagnostic(FEATURE_INSTALLED, name, null); }
+    private boolean installPart(String name, Install install) {
+        try { install.run(); diagnostic(FEATURE_INSTALLED, name, null); return true; }
         catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             diagnostic(FEATURE_FAILED, name, error);
-            report(name + " 接缝不可用，其余功能不受影响", error);
+            report(name + " 不可用，其余功能不受影响", error);
+            return false;
         }
     }
     private void installTabs(ClassLoader loader, HostProfile profile) throws ReflectiveOperationException {
         Class<?> tabs = Class.forName(TABS, false, loader);
-        // jfr is an immutable pager entry. Supply its replacement content before native C
-        // constructs it, rather than mutating the entry or adding an overlay afterward.
-        hook(tabs.getDeclaredMethod("C", Class.forName(profile.tabModel(), false, loader), View.class, View.class))
+        // Supply the replacement content before the host constructs its immutable pager entry.
+        hook(tabs.getDeclaredMethod(profile.tabs().create(), Class.forName(profile.tabs().model(), false, loader), View.class, View.class))
                 .intercept(chain -> {
                     Object[] args=chain.getArgs().toArray();
                     try {
@@ -116,43 +191,45 @@ public final class LyricsModule extends XposedModule {
                     }
                     return chain.proceed(args);
                 });
-        hook(tabs.getDeclaredMethod("r", int.class)).intercept(chain -> {
+        HostProfile.Navigation nav = profile.tabs().navigation();
+        if (nav != null) hook(tabs.getDeclaredMethod(nav.select(), int.class)).intercept(chain -> {
             Object result = chain.proceed();
             try { attachLyrics((ViewGroup) chain.getThisObject(), profile); }
             catch (ReflectiveOperationException | RuntimeException error) { report("歌词页适配失败", error); }
             return result;
         });
+        if (profile.tabs().loading() == null) return;
         Class<?> loading = Class.forName(LOADING, false, loader);
-        hook(loading.getDeclaredMethod("h", int.class)).intercept(chain -> {
+        hook(loading.getDeclaredMethod(profile.tabs().loading(), int.class)).intercept(chain -> {
             Object result = chain.proceed();
             runtime.loadingChanged((ViewGroup) chain.getThisObject());
             return result;
         });
     }
     private static boolean isLyricsTab(Object tab, View view, HostProfile profile) throws ReflectiveOperationException {
-        Object model = field(tab, profile.tabData());
+        Object model = field(tab, profile.tabs().data());
         String title = HostResources.text(view.getContext(), "lyrics_tab_title");
-        return model != null && !title.isEmpty() && title.contentEquals(String.valueOf(field(model, "e")));
+        return model != null && !title.isEmpty() && title.contentEquals(String.valueOf(field(model, profile.tabs().title())));
     }
     private void attachLyrics(ViewGroup tabs, HostProfile profile) throws ReflectiveOperationException {
         if (!HostResources.named(tabs, "bottom_sheet_tabbed_view")) return;
-        Object pager = field(tabs, "a");
-        List<?> entries = (List<?>) invoke(pager, "c", new Class<?>[0]);
-        Object tabBar = field(tabs, "b");
-        int tabCount = (Integer) invoke(tabBar, "b", new Class<?>[0]);
+        HostProfile.Navigation nav = profile.tabs().navigation();
+        Object pager = field(tabs, nav.pager());
+        List<?> entries = (List<?>) invoke(pager, nav.entries(), new Class<?>[0]);
+        Object tabBar = field(tabs, nav.bar());
+        int tabCount = (Integer) invoke(tabBar, nav.count(), new Class<?>[0]);
         if (tabCount != entries.size()) return; // Native construction/clear notification, not a ready pager.
         boolean found = false;
         for (int physicalIndex = 0; physicalIndex < entries.size(); physicalIndex++) {
             Object entry = entries.get(physicalIndex);
-            if (!isLyricsTab(field(entry, "d"), tabs, profile)) continue;
-            Object content = field(entry, "c");
-            if (!(content instanceof ViewGroup root)) continue;
+            if (!isLyricsTab(field(entry, nav.entryModel()), tabs, profile)) continue;
+            Object content = field(entry, nav.entryContent());
+            if (!(content instanceof ViewGroup)) continue;
             found = true;
-            // Entries use physical order; TabbedView.j(int) would apply a second RTL mapping.
-            Object nativeTab = invoke(tabBar, "c", new Class<?>[]{int.class}, physicalIndex);
-            View header = (View) field(nativeTab, "g");
+            // Entries already use physical order. Avoid a second RTL mapping.
+            Object nativeTab = invoke(tabBar, nav.tab(), new Class<?>[]{int.class}, physicalIndex);
+            View header = (View) field(nativeTab, nav.header());
             header.setEnabled(true); header.setAlpha(1f);
-            // Content was supplied at C(), before the native pager stored its immutable entry.
         }
         if (!found && !entries.isEmpty() && !missingTabLogged) {
             missingTabLogged = true;

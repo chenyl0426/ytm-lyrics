@@ -42,4 +42,20 @@ public class HostProfileTest {
     @Test public void leavesNativePlayerAloneWhenNoPanelMatches() {
         assertNull(HostProfile.detect(without("vpr", "vkx"), null));
     }
+
+    @Test public void unlistedVersionsDoNotBorrowPartialMappingsFromKnownPlayers() {
+        ClassLoader loader = getClass().getClassLoader();
+        assertNull(HostProfile.detect(loader, null, "future", 95051240));
+        assertNull(HostProfile.detect(loader, null, "9.47.52", 94752240));
+        assertSame(HostProfile.V950, HostProfile.detect(loader, null, "9.50.51", 95051240));
+        assertNull(HostProfile.detect(without("vpz"), null, "9.50.51", 95051240));
+    }
+
+    @Test public void sameLabelWithDifferentBuildStillRequiresDiscovery() {
+        ClassLoader loader = getClass().getClassLoader();
+        assertNull(HostProfile.detect(loader, null, "9.50.51", 95051241));
+        assertNull(HostProfile.detect(loader, null, "9.50.51", (1L << 32) + 95051240));
+        assertNull(HostProfile.detect(loader, null, "", 95051240));
+        assertSame(HostProfile.V947, HostProfile.detect(loader, null, "9.47.53", 94753240));
+    }
 }

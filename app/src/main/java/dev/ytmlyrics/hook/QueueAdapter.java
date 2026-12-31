@@ -20,16 +20,17 @@ final class QueueAdapter {
     QueueAdapter(XposedModule api,LyricsRuntime runtime,LyricsRuntime.Logger logger){this.api=api;this.runtime=runtime;this.logger=logger;}
     void install(ClassLoader loader, HostProfile host) throws ReflectiveOperationException {
         HostPlaybackProfile profile=host.playback();
-        Class<?> publisher=host.type(loader,profile.queuePublisher());
-        Class<?> metadata=host.type(loader,profile.queueItemMetadata());
-        Method publish=publisher.getDeclaredMethod("j");
-        if (publish.getReturnType()!=void.class || publisher.getDeclaredField(profile.queueContextField()).getType()!=Context.class
-                || metadata.getMethod("h").getReturnType()!=String.class
-                || metadata.getMethod("g").getReturnType()!=String.class) {
+        HostPlaybackProfile.Queue queue=profile.queue();
+        Class<?> publisher=host.type(loader,queue.publisher());
+        Class<?> metadata=host.type(loader,queue.item());
+        Method publish=publisher.getDeclaredMethod(queue.publish());
+        if (publish.getReturnType()!=void.class || publisher.getDeclaredField(queue.context()).getType()!=Context.class
+                || metadata.getMethod(queue.title()).getReturnType()!=String.class
+                || metadata.getMethod(queue.artist()).getReturnType()!=String.class) {
             throw new NoSuchMethodException("Unexpected host queue publisher");
         }
         Method typeReader=null;
-        try { typeReader=HostPlaybackType.endpointReader(loader,profile); }
+        try { if(profile.reader()!=null) typeReader=HostPlaybackType.endpointReader(loader,profile); }
         catch (ReflectiveOperationException | LinkageError error) {
             logger.write("预载队列不读取播放类型，继续使用曲目元数据",error);
         }
@@ -45,33 +46,34 @@ final class QueueAdapter {
         logger.write(host.label()+" playlist preload hook installed",null);
     }
     private void read(Object publisher,Class<?> metadata,HostPlaybackProfile profile,Method typeReader) throws ReflectiveOperationException {
-        Context context=(Context)HostPanelFactory.get(publisher,profile.queueContextField());
-        Object owner=HostPanelFactory.call(HostPanelFactory.get(publisher,"c"),profile.providerMethod());
-        Object compat=HostPanelFactory.get(owner,profile.sessionField());
+        HostPlaybackProfile.Queue queue=profile.queue();
+        Context context=(Context)HostPanelFactory.get(publisher,queue.context());
+        Object owner=HostPanelFactory.call(HostPanelFactory.get(publisher,queue.ownerProvider()),profile.providerMethod());
+        Object compat=HostPanelFactory.get(owner,queue.session());
         if(compat==null)return;
-        MediaSession session=(MediaSession)HostPanelFactory.get(HostPanelFactory.get(compat,"c"),"a");
+        MediaSession session=(MediaSession)HostPanelFactory.get(HostPanelFactory.get(compat,queue.compat()),queue.platform());
         var published=session.getController().getQueue();
         if(published==null || published.isEmpty()){runtime.queue(context,session,List.of());return;}
         var wanted=new HashSet<Long>();for(var entry:published)wanted.add(entry.getQueueId());
-        Object manager=HostPanelFactory.call(HostPanelFactory.get(publisher,"b"),profile.providerMethod());
+        Object manager=HostPanelFactory.call(HostPanelFactory.get(publisher,queue.managerProvider()),profile.providerMethod());
         var songs=new HashMap<Long,Song>();
-        collect((List<?>)HostPanelFactory.call(manager,"n"),metadata,typeReader,wanted,songs);
-        if (!wanted.isEmpty() && profile.alternateQueueWindow()) {
-            Method alternate=manager.getClass().getMethod("o",int.class);
+        collect((List<?>)HostPanelFactory.call(manager,queue.window()),metadata,typeReader,profile,wanted,songs);
+        if (!wanted.isEmpty() && queue.alternate()!=null) {
+            Method alternate=manager.getClass().getMethod(queue.alternate(),int.class);
             alternate.setAccessible(true);
-            collect((List<?>)alternate.invoke(manager,0),metadata,typeReader,wanted,songs);
+            collect((List<?>)alternate.invoke(manager,0),metadata,typeReader,profile,wanted,songs);
         }
         var items=new ArrayList<QueuePlan.Item>();
         for(var entry:published)items.add(new QueuePlan.Item(entry.getQueueId(),songs.get(entry.getQueueId())));
         runtime.queue(context,session,List.copyOf(items));
     }
-    private static void collect(List<?> models, Class<?> metadata, Method typeReader, HashSet<Long> wanted,
+    private static void collect(List<?> models, Class<?> metadata, Method typeReader, HostPlaybackProfile profile, HashSet<Long> wanted,
                                 HashMap<Long, Song> songs) throws ReflectiveOperationException {
         for(Object model:models) {
             if(!metadata.isInstance(model))continue;
-            long id=((Number)HostPanelFactory.call(model,"m")).longValue();
+            long id=((Number)HostPanelFactory.call(model,profile.queue().queueId())).longValue();
             if(wanted.contains(id)) {
-                Song song=QueueItemDecoder.read(model,typeReader);
+                Song song=QueueItemDecoder.read(model,typeReader,profile);
                 if(song!=null){songs.put(id,song);wanted.remove(id);}
             }
             if(wanted.isEmpty())break;

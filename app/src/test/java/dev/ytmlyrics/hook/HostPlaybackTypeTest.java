@@ -39,16 +39,16 @@ public class HostPlaybackTypeTest {
 
     @Test public void followsTheCurrentlySelectedEndpointWithoutReadingThePublisher() throws Exception {
         var item = new QueueItem(new Descriptor(HostType.ATV));
-        assertEquals(1, HostPlaybackType.wireType(item, reader()));
+        assertEquals(1, HostPlaybackType.wireType(item, reader(), HostPlaybackProfile.V950));
         item.current = new Descriptor(HostType.OMV);
-        assertEquals(2, HostPlaybackType.wireType(item, reader()));
+        assertEquals(2, HostPlaybackType.wireType(item, reader(), HostPlaybackProfile.V950));
         item.current = new Descriptor(HostType.UGC);
-        assertEquals(3, HostPlaybackType.wireType(item, reader()));
+        assertEquals(3, HostPlaybackType.wireType(item, reader(), HostPlaybackProfile.V950));
     }
 
     @Test public void missingPlaybackInformationStaysUnknown() throws Exception {
-        assertEquals(0, HostPlaybackType.wireType(null, reader()));
-        assertEquals(0, HostPlaybackType.wireType(new QueueItem(null), reader()));
-        assertEquals(0, HostPlaybackType.wireType(new QueueItem(new Descriptor(null)), reader()));
+        assertEquals(0, HostPlaybackType.wireType(null, reader(), HostPlaybackProfile.V950));
+        assertEquals(0, HostPlaybackType.wireType(new QueueItem(null), reader(), HostPlaybackProfile.V950));
+        assertEquals(0, HostPlaybackType.wireType(new QueueItem(new Descriptor(null)), reader(), HostPlaybackProfile.V950));
     }
 }

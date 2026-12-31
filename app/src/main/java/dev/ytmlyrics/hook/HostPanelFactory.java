@@ -11,24 +11,36 @@ final class HostPanelFactory {
     HostPanelFactory(ClassLoader loader, HostProfile profile) { this.loader = loader; this.profile = profile; }
 
     Object model(String title) throws ReflectiveOperationException {
-        // WATCH has wire value 1 in the native panel identifier.
-        Object identifier = new Proto(profile.identifier(), "a").set("b", 3).set("c", 1).set("d", ID).build();
-        Object text = new Proto(profile.text(), "a").set("b", 1).set("d", title).build();
-        Object headerContent = new Proto(profile.headerContent(), "a").set("b", 2).set("e", text).build();
-        Object header = new Proto(profile.headerModel(), "a").set("b", 138681548).set("c", headerContent).build();
-        Object body = new Proto(profile.body(), "a").set("b", 49399797).set("c", type(profile.bodyContent()).getField("a").get(null)).build();
+        HostProfile.Protocol wire = profile.protocol();
+        Object text = message(wire.text(), title, null);
+        Object headerContent = message(wire.headerContent(), text, null);
+        Object header = message(wire.header(), PanelDiscovery.TITLE_HEADER, headerContent);
+        Object empty = type(wire.bodyContent()).getField(wire.emptyBody()).get(null);
+        Object body = message(wire.body(), PanelDiscovery.EMPTY_BODY, empty);
         HostProfile.PanelFields fields = profile.panelFields();
-        return new Proto(profile.model(), "b").set("e", 18).set("f", identifier)
-                .set("g", header).set("h", body).set("m", true).set(fields.visualElementType(), 95102)
+        return new Proto(profile.model(), wire.defaultModel()).set(wire.idCase(), 18)
+                .set(wire.idValue(), identifier()).set(wire.headerField(), header).set(wire.bodyField(), body)
+                .set(wire.enabled(), true).set(fields.visualElementType(), 95102)
                 .set(fields.retainOnCleanup(), true).set(fields.updateRegisteredPanel(), true)
-                .set("c", (1 << 1) | (1 << 2) | (1 << 7) | fields.presenceBits()).build();
+                .set(wire.presence(), fields.presenceBits()).build();
+    }
+    private Object identifier() throws ReflectiveOperationException {
+        // WATCH has wire value 1 in the native panel identifier.
+        return message(profile.protocol().identifier(), 1, ID);
+    }
+    private Object message(HostProfile.Message spec, Object first, Object second) throws ReflectiveOperationException {
+        Proto proto = new Proto(spec.type(), spec.instance());
+        if (spec.bits() != null) proto.set(spec.bits(), spec.mask());
+        proto.set(spec.value(), first);
+        if (spec.other() != null) proto.set(spec.other(), second);
+        return proto.build();
     }
     Object endpoint() throws ReflectiveOperationException {
-        Object identifier = new Proto(profile.identifier(), "a").set("b", 3).set("c", 1).set("d", ID).build();
-        Object show = new Proto(profile.show(), "a").set("d", 10).set("e", identifier).build();
-        Proto endpoint = new Proto(profile.endpoint(), "a");
-        Object extension = type(profile.show()).getField("b").get(null);
-        Method setExtension = endpoint.builder.getClass().getMethod("e", type(profile.extension()), Object.class);
+        HostProfile.Protocol wire = profile.protocol();
+        Object show = message(wire.show(), 10, identifier());
+        Proto endpoint = new Proto(profile.endpoint(), wire.defaultEndpoint());
+        Object extension = type(wire.show().type()).getField(wire.showExtension()).get(null);
+        Method setExtension = endpoint.builder.getClass().getMethod(wire.write(), type(wire.extension()), Object.class);
         setExtension.setAccessible(true);
         setExtension.invoke(endpoint.builder, extension, show);
         return endpoint.build();
