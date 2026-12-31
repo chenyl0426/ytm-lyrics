@@ -2,7 +2,7 @@
 
 YouTube Music 歌词增强模块。在原生歌词页提供逐字同步、译文和单曲同步微调；未匹配到合适的同步歌词时，保留原生歌词。
 
-基于 **modern libxposed（API 102）** 构建，内嵌 **AMLL（Apple Music-like Lyrics）** 渲染核心，呈现丝滑逐字填色、弹簧阻尼滚动与封面驱动的流动背景。当前源码版本 **0.8.0**。
+基于 **modern libxposed（API 102）** 构建，内嵌 **AMLL（Apple Music-like Lyrics）** 渲染核心。当前版本为 **0.9.0**。[下载本 fork 的正式版 APK](https://github.com/chenyl0426/ytm-lyrics/releases/latest)。
 
 [功能特性](#功能特性) · [支持环境](#支持环境) · [快速上手](#快速上手) · [项目架构](#项目架构) · [编译构建](#编译构建) · [源码导航](#源码导航) · [常见问题](#常见问题) · [文档中心](docs/README.md)
 
@@ -10,6 +10,7 @@ YouTube Music 歌词增强模块。在原生歌词页提供逐字同步、译文
 
 ## 功能特性
 
+- **更新后自动适配**。遇到未预置的 YouTube Music 版本，模块会在手机上离线检查已安装的主包与拆分包，定位歌词面板、按钮、播放类型和队列。验证通过后保存结果，日常启动静默复用。
 - **多歌词来源**：默认按 **网易云音乐 → QQ 音乐 → LRCLIB** 查询。支持来源开关、调整顺序和单曲手动绑定。
 - **MDUI 面板与快速同步 (0.7.9)**：选词、搜索、清除确认和偏好使用离线 Material Design 3 面板；同步在标题下展开单行原生调节条，边看歌词边调整，设置预热复用。详见 [设置界面](docs/settings-ui.md)。
 - **真实时间轴**：支持网易云音乐 YRC、QQ 音乐 QRC 逐字歌词，以及 LRC 逐行歌词。没有字词时间时按行高亮。
@@ -33,21 +34,23 @@ YouTube Music 歌词增强模块。在原生歌词页提供逐字同步、译文
 | 运行环境 | 目标配置 | 说明 |
 | --- | --- | --- |
 | **操作系统** | **Android 16（API 36）**，已获取 Root 权限 | 保持现代安全与系统兼容 |
-| **YouTube Music** | **9.41.52（94152240）**、**9.45.51（94551240）**、**9.47.53（94753240）**、**9.49.51（94951240）**、**9.50.51（95051240）** | 9.41.52 已实测。其余版本已核对 APK，待手机验收 |
+| **YouTube Music** | 保留 9.41.52、9.45.51、9.47.53、9.49.51、9.50.51 的内置适配。其他版本和同名不同构建自动识别 | 9.47.52、9.50.51、9.51.51 的离线扫描和缓存检查已在电脑上通过。本次改动待手机验收 |
 | **Xposed 框架** | 支持 **modern libxposed API 102** 的框架 | 已在 LSPosed 2.2.1 环境下验证 |
 | **注入作用域** | 仅作用于 `com.google.android.apps.youtube.music` | 模块无独立图标，歌词设置在 YTM 歌词页 |
 
 > [!WARNING]
-> 模块按播放器接口形状选择适配，不仅按版本号判断。升级后如果接口无法识别，YouTube Music 会继续使用原生歌词。
+> 自动适配依靠播放器结构和调用关系。大幅重构后可能需要更新模块。缺少可选接口时只停用对应功能，无法确认主面板时保留原生歌词。9.47.53 的兼容性仍待复核。
 
 ---
 
 ## 快速上手
 
 ### 1. 安装与激活
-1. 公开版发布后，从 [Xposed 模块目录](https://modules.lsposed.org/) 搜索 **YTM Lyrics**（`io.github.andys1114.ytmlyrics`）并下载安装。也可以按[构建说明](docs/building.md)自行编译。
+1. 在 [GitHub Releases](https://github.com/chenyl0426/ytm-lyrics/releases) 下载并安装 **YTM Lyrics** 的 APK，或按[构建说明](docs/building.md)自行编译。
 2. 在 Xposed 管理器（如 LSPosed）中激活 **YTM Lyrics**，作用域仅勾选 **YouTube Music**。
-3. 强行停止并重新启动 YouTube Music。
+3. 首次安装或覆盖模块后，强行停止并重新打开 YouTube Music 一次。
+
+之后正常更新 YouTube Music 并打开即可。需要扫描时，前台会显示“正在适配歌词”。通常可以直接使用，必要时仅在前台未播放的情况下重建一次当前页面。无需导出 APK、运行电脑脚本或重新勾选模块。详见[更新后的首次启动](docs/usage.md#更新后的首次启动)。
 
 ### 2. 界面与操作
 1. 在 YouTube Music 中播放任意歌曲，展开底部的**“歌词”**面板。
@@ -58,7 +61,7 @@ YouTube Music 歌词增强模块。在原生歌词页提供逐字同步、译文
 3. **日常听歌**：上下滑动歌词自由浏览，松手 3 秒后自动恢复跟随；点击任意歌词行跳转播放进度。
 
 > [!NOTE]
-> 覆盖更新时请使用维护者相同签名的 APK。**请勿为了更新清除 YouTube Music 应用数据**，否则已保存的手动歌词绑定、偏好设置与本曲同步偏移会一并丢失。
+> 本 fork 与上游使用相同包名 `io.github.andys1114.ytmlyrics`，签名不同的构建可能无法直接覆盖。**请勿清除 YouTube Music 应用数据**，否则已保存的手动歌词绑定、偏好设置与本曲同步偏移会一并丢失。
 >
 > **手机端安装与真机体验由使用者负责验证**；电脑端编译、单元测试与浏览器预览不代表真实机型的最终表现。
 
@@ -95,13 +98,20 @@ ytm-lyrics/
 
 详细的系统拓扑图与组件时序流请参阅 [架构与行为契约](docs/architecture.md)。
 
+## 源码导航
+
+- 从 [LyricsModule](app/src/main/java/dev/ytmlyrics/hook/LyricsModule.java) 查看注入入口和媒体会话处理。
+- 从 [HostStartup](app/src/main/java/dev/ytmlyrics/hook/HostStartup.java) 查看前台进度、缓存复用及重建限制，从 [HostDiscovery](app/src/main/java/dev/ytmlyrics/hook/HostDiscovery.java) 查看离线定位规则。
+- [ModernPlayerAdapter](app/src/main/java/dev/ytmlyrics/hook/ModernPlayerAdapter.java) 将识别结果连接到歌词按钮和原生面板。[LyricsRuntime](app/src/main/java/dev/ytmlyrics/hook/LyricsRuntime.java) 负责选词、播放进度与队列预载。
+- [电脑端样本检查](docs/building.md#电脑端样本检查) 介绍如何在维护识别逻辑时复核不同版本的安装包。
+
 ---
 
 ## 常见问题
 
 - **为什么歌词界面显示的是 YouTube Music 原生歌词？**
 
-  A: 请检查 LSPosed 是否已激活模块、作用域是否勾选 YTM，再核对上表中的宿主版本。接口无法识别或找不到合适歌词时会保留原生显示。
+  请检查 LSPosed 是否已激活模块、作用域是否勾选 YTM，并等待首次适配结束。若看到手动重开提示，可在方便时重开一次。接口无法识别或找不到合适歌词时会保留原生显示。
 - **歌词唱得快了或慢了，怎么调？**
 
   A: 点标题栏的偏移读数，向上拨动提前，向下拨动延后；也可点相邻档位或归零。偏移只记住本曲。

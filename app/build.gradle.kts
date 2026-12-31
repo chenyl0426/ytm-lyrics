@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.andys1114.ytmlyrics"
         minSdk = 36
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.8.0"
+        versionCode = 27
+        versionName = "0.9.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

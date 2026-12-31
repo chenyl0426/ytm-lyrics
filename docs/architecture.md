@@ -8,13 +8,17 @@
 
 ```mermaid
 flowchart TD
-    subgraph YTM["YouTube Music 宿主环境 (API 36 / v9.41.52)"]
+    subgraph YTM["YouTube Music 宿主环境 (API 36)"]
+        DEX["本机主包与拆分包"]
         MS["MediaSession & 播放队列"]
         NP["原生歌词页面 / Title ⋯"]
         LF["LoadingFrameLayout (原生正文)"]
     end
 
     subgraph App["app 模块 (Android & Xposed Hook)"]
+        HS["HostStartup / HostResolver"]
+        HD["HostDiscovery / HostChecks"]
+        HC[("HostCache")]
         HR["LyricsRuntime (运行总线)"]
         QA["QueueAdapter (队列适配)"]
         EC["ExclusiveContent (互斥挂载器)"]
@@ -37,6 +41,11 @@ flowchart TD
         FB["静态模糊底图 / 原生逐行回退"]
     end
 
+    HS -->|缓存失效且前台可见| HD
+    DEX -->|只读| HD
+    HS <-->|安装标识与接口映射| HC
+    HD -->|已验证接口| HS
+    HS -->|安装播放器 Hook| HR
     MS -->|媒体元数据 / 进度锚点 / 封面| HR
     MS -->|发布队列| QA
     QA -->|待播列表| PLP
@@ -63,7 +72,7 @@ flowchart TD
 | --- | --- | --- |
 | `core` | 纯 Java 8/17，**严格禁止引入 Android SDK 或 Xposed** | `Song`、`Candidate`、`TimedLyrics` 领域模型；歌曲匹配与打分；时间戳转换；队列预载调度算法；来源接口抽象。 |
 | `app/source` | Android 基本库、网络 transport | 对接网易云音乐、QQ 音乐和 LRCLIB，处理 YRC/QRC 及 LRC；负责配置序列化与本地存储。 |
-| `app/hook` | modern libxposed API 102 | 按接口签名识别 YouTube Music 播放器适配档；接入媒体会话、队列发布与歌词入口。 |
+| `app/hook` | modern libxposed API 102 | 在手机上识别、验证和缓存播放器接口，接入媒体会话、队列发布与歌词入口。 |
 | `app/ui` | Android Views, WebView | `LyricsPanel` 容器排版；`ExclusiveContent` 互斥挂载；`RendererSession` 两次重建退避；统一设置弹窗。 |
 | `demo/src` | AMLL Core 0.6.0, Rollup, WebGL | 独立前端离线 Bundle；封面流动网格背景；3 秒手动滚动恢复跟随补丁；宿主进程通信桥接。 |
 
@@ -161,6 +170,22 @@ flowchart LR
 
 ## 宿主接入与界面挂载契约
 
+### 更新后自动适配
+
+[LyricsModule](../app/src/main/java/dev/ytmlyrics/hook/LyricsModule.java) 只在 YouTube Music 主进程启动一次。先监听媒体会话，待有 Application 后核对宿主。版本名、完整版本码和关键签名均匹配时可沿用内置适配档。陌生版本、同名不同构建及签名不符的版本进入 [HostStartup](../app/src/main/java/dev/ytmlyrics/hook/HostStartup.java)。缓存读写、扫描和新接口验证在工作线程执行。只有前台 Activity 可用时才开始全量扫描，进度条在窗口暂停时撤下，恢复后显示实际阶段。
+
+| 阶段 | 识别与检验依据 |
+| --- | --- |
+| 查找入口 | `DexIndex` 遍历 `sourceDir` 与 `splitSourceDirs` 下的标准多 DEX 条目，记录类层次、类型和候选方法。每读完一个 DEX 更新计数。仅复用一块解压缓冲区。 |
+| 检查面板 | `HostDiscovery` 沿加载容器、正文、控制器、注册和打开方法交叉定位，只接受唯一一套完整匹配。控制器日志消失时，额外要求打开方法同时引用面板扩展并调用对应的过渡方法。保留两参数委托和四参数入口。`PanelDiscovery` 解读 protobuf-lite 的字段号、联合类型与存在位，验证面板和打开命令的关联。 |
+| 检查歌词按钮 | 从原生渲染方法、扩展字段与容器关系定位播放器操作栏。同时检查旧标签页、加载状态、文字绘制和无歌词提示。 |
+| 检查播放类型和队列 | `PlaybackDiscovery` 从系统媒体元数据键、播放类型枚举和媒体会话发布调用，追踪当前条目、队列管理器、会话与曲目读取方法。支持直接或委托调用 `setQueue`。 |
+| 验证结果 | `HostChecks` 使用宿主 ClassLoader 复核实际类、继承、字段及方法签名。对于仅声明为 `Object` 的返回值，保存扫描时从类型转换中找到的具体类。再次启动时复核旧标签标题、所选条目、队列窗口、曲目标识与媒体会话字段。主接口缺失或有多套完整匹配时保留原生页面。可选接口失败只停用对应功能。 |
+
+[HostCache](../app/src/main/java/dev/ytmlyrics/hook/HostCache.java) 在宿主不参与备份的私有目录中保存定位结果。安装标识涵盖格式版本、包名、版本码、更新时间、各 APK 的路径、大小、修改时间以及模块版本码与模块文件信息。读取时检查长度、CRC、安装标识和接口签名。损坏或不再匹配时重新定位。明确找不到唯一主接口的结果只对本次安装有效。临时读写失败不会永久关闭扫描。修改字段编码或识别规则时应同步检查缓存格式版本。
+
+新结果经验证后优先直接安装。扫描期间的媒体会话使用弱引用保留，按更新顺序恢复，避免旧曲目覆盖新曲目。若已挂载的歌词按钮可用，沿用原生打开流程。已有控制器时可直接修复按钮。仅当可见按钮不可用且未捕获控制器时，才考虑重建当前 Activity。写入并读回定位记录后，以原子创建文件的方式占用本次安装唯一一次重建机会。占用前后都检查同一前台窗口、焦点、配置变化、画中画、系统音频和媒体会话。失败时允许手动重开，绝不杀进程或安排延迟重启。命中缓存时不会自动重建。
+
 ### 原生正文互斥挂载 (Exclusive Mount)
 
 YouTube Music 9.41.52（94152240）的新版歌词入口替换 `vke.c()` 返回的 `View`；旧版则在 `TabbedView.C(afop, View, View)` 构造 pager 时提供替换视图。
@@ -228,8 +253,9 @@ stateDiagram-v2
 
 ## 适配基线与维护约定
 
-- **宿主适配档**：YouTube Music **9.41.52（94152240，已实测）**、**9.45.51（94551240）**、**9.47.53（94753240）**、**9.49.51（94951240）**、**9.50.51（95051240）**。后四版已核对 APK，待真机验收。
+- **内置适配档**保留 9.41.52（94152240）、9.45.51（94551240）、9.47.53（94753240）、9.49.51（94951240）和 9.50.51（95051240）。9.41.52 有历史真机记录。9.47.53 曾有异常反馈，尚未确认解决。
 - **9.50.51** 沿用 9.49.51 的四参数面板打开方法和面板字段位掩码。控制器改为 `vqv`，正文与标题分别由 `vpr` 和 `vrn` 提供。歌词按钮在 `jpm` 的渲染和解析两处处理。播放类型读取与队列预载使用独立的 `HostPlaybackProfile.V950`。9.47.53 及更早的适配档保留两参数调用。
 - **系统环境**：Android 16（API 36），需 Root 及支持 modern libxposed API 102 的框架。
-- **识别与回退**：`HostProfile` 核对原生面板和控制器签名；相同接口形状可复用现有适配档。资源按宿主资源名解析。标题、歌词按钮外观和重排、队列预载等接缝单独安装；无法识别主接口时不改动宿主。新增混淆形状先比对 APK，再添加明确的映射，不猜测相近版本。
+- **离线回归样本**包括单 APK 9.47.52（94752240）、拆分安装的 9.50.51（95051240）与 9.51.51（95151240）。9.50.51 可比较自动结果与原有映射的每个接口。9.51.51 无内置映射。见[电脑端样本检查](building.md#电脑端样本检查)。
+- **识别边界**包括标准 DEX 035、037 至 040，最多 128 个 DEX，每个不超过 24 MiB。根据 [Android DEX 格式说明](https://source.android.com/docs/core/runtime/dex-format)，041 引入了可共享数据的容器布局。本模块遇到未支持的格式或超出容量限制时保留原生播放器，并记住本次安装的原因，避免每次启动都重复扫描。播放器类层次、稳定资源名或 protobuf-lite 协议大幅改变时可能需要调整识别逻辑。
 - **验证原则**：PC 端负责单元测试、协议联调、Node 渲染检查与 Lint；**真实手机上的 Hook 注入、界面挂载、音频同步与性能表现由使用者在真机上验证**。

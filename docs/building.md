@@ -69,10 +69,32 @@ chmod +x gradlew
 
 ---
 
+## 电脑端样本检查
+
+此项只用于开发回归。手机在 YouTube Music 更新后自行读取已安装的 APK，日常使用无需电脑，也无需导出安装包。
+
+若本机已有测试用的 APK 或 APKS，可放入根目录 `ytm-apks/`。设置 `ANDROID_HOME`，确保 JDK 17 的 `java` 和 `javac` 在 PATH 中。脚本另使用 Android SDK Command-line Tools 自带的 smali-dexlib2、Guava 和 ASM，默认查找 `cmdline-tools/latest/lib`。工具在别处时用 `-ToolsLib` 指定该目录。
+
+```powershell
+# 仅运行四组自建样例，无需 YouTube Music 文件
+.\tools\host-check\verify.ps1 -SyntheticOnly
+
+# 同时检查自建样例和本机提供的实际样本
+.\tools\host-check\verify.ps1 -Samples '.\ytm-apks'
+```
+
+[自建样例](../tools/host-check/SyntheticPlayers.java) 用本机 JDK 和 Build Tools 36.0.0 的 D8 编译原创测试类，把控件和模拟面板分置于两个代码包。两组正例改名并去掉控制器诊断字符串，分别验证四参数和两参数调用。两组反例要求拒绝多个同等可信候选或缺少关键协议证据的相似类。这些样例只验证面板定位和可选功能回退。
+
+[检查程序](../tools/host-check/HostSampleCheck.java) 对每份样本强制执行手机端同一套扫描逻辑。它使用 dexlib2 独立读取类声明，借助 ASM 在内存中生成仅含签名的 JVM 测试类，复核面板、按钮、播放类型和队列，测试缓存复用、重建次数与接口缺失时的回退。它不会运行宿主方法体。拆分包临时文件位于 `build/host-check/` 下的独立目录，检查结束后清理。脚本和测试依赖不进入模块 APK。
+
+保留样本原文件名中的版本后缀，例如 `YouTube Music_9.50.51.apks`，可额外比较已知映射。手机上的实际注入、界面、首次扫描耗时和音频表现需要另行验收。
+
+---
+
 ## 调试与发布签名
 
 > [!IMPORTANT]
-> Debug 与 Release 都使用包名 `io.github.andys1114.ytmlyrics`，手机上不会出现两个同包名模块。覆盖安装要求签名一致。歌词绑定、设置和偏移保存在 YouTube Music 的数据中。
+> Debug 与 Release 都使用包名 `io.github.andys1114.ytmlyrics`。覆盖安装需要相同签名或系统认可的[签名轮换证明](https://source.android.com/docs/security/features/apksigning/v3)。歌词绑定、设置和偏移保存在 YouTube Music 的数据中。
 
 ### 密钥加载优先级
 
@@ -92,6 +114,8 @@ chmod +x gradlew
 ---
 
 ## 歌词入口无效时：用 Debug 采集日志
+
+升级后首次扫描可见 `ADAPT_STAGE`，保存成功会出现 `ADAPT_CACHE_SAVED`，安装播放器接口成功会出现 `ADAPT_APPLIED`。同一安装下再次启动应看到 `ADAPT_CACHE_HIT`，内置适配档直接看 `PROFILE_SELECTED`。若有 `ADAPT_CACHE_REJECTED`，请查看后续是否重建成功。`ADAPT_SKIPPED` 指出跳过的功能，`PROFILE_UNKNOWN` 表示无法确定主接口，`ADAPT_FAILED` 记录适配中断。`ADAPT_REFRESH` 表示请求重建当前页面，`ADAPT_DEFERRED` 表示跳过或重建失败。
 
 Debug 构建会自动保存诊断日志，不需要打开歌词页或设置开关。已在手机上安装目录版时，用 `.\build.ps1 -Unsigned` 生成未签名的 Debug APK，再使用原发布密钥签名后覆盖。已在使用同包名、同调试签名的 Debug 构建时，直接用 `.\build.ps1` 构建。Debug 仅供本机诊断，不作为 Release 上传。
 
